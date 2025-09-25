@@ -1,0 +1,111 @@
+1. Bash-скрипт: /usr/local/bin/monitor-test.sh
+
+#!/bin/bash
+
+# Путь к лог-файлу
+LOG_FILE="/var/log/monitoring.log"
+
+# Имя процесса для мониторинга
+PROCESS_NAME="test"
+
+# URL мониторинга
+MONITOR_URL="https://test.com/monitoring/test/api"
+
+# Создаём лог-файл, если не существует, и задаём права
+touch "$LOG_FILE" 2>/dev/null || {
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] ERROR: Cannot create log file $LOG_FILE" >&2
+    exit 1
+}
+
+# Функция логирования
+log_message() {
+    echo "[$(date '+%Y-%m-%d %H:%M:%S')] $1" >> "$LOG_FILE"
+}
+
+# Получаем PID текущего запущенного процесса
+CURRENT_PID=$(pgrep -f "^$PROCESS_NAME$" | head -n1)
+
+# Если процесс не запущен — выходим
+if [ -z "$CURRENT_PID" ]; then
+    exit 0
+fi
+
+# Файл для хранения последнего известного PID
+PID_FILE="/var/run/monitor-test.lastpid"
+
+# Создаём директорию, если нужно
+mkdir -p /var/run
+
+# Читаем предыдущий PID
+if [ -f "$PID_FILE" ]; then
+    LAST_PID=$(cat "$PID_FILE")
+else
+    LAST_PID=""
+fi
+
+# Записываем текущий PID
+echo "$CURRENT_PID" > "$PID_FILE"
+
+# Проверяем, был ли процесс перезапущен
+RESTARTED=false
+if [ "$LAST_PID" != "$CURRENT_PID" ] || [ -z "$LAST_PID" ]; then
+    RESTARTED=true
+    log_message "INFO: Process '$PROCESS_NAME' restarted (PID: $CURRENT_PID)"
+fi
+
+# Отправляем запрос на мониторинг
+if curl -s --max-time 10 --fail --output /dev/null "$MONITOR_URL"; then
+    # Успешный запрос — ничего не логируем (по ТЗ)
+    :
+else
+    # Ошибка: сервер недоступен или вернул ошибку
+    log_message "ERROR: Monitoring server $MONITOR_URL is unreachable or returned error"
+fi
+
+
+Настройка прав
+sudo chmod +x /usr/local/bin/monitor-test.sh
+sudo chown root:root /usr/local/bin/monitor-test.sh
+
+Systemd-юнит: /etc/systemd/system/monitor-test.service
+
+[Unit]
+Description=Monitor 'test' process and report to API
+After=network.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/monitor-test.sh
+User=root
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
+
+
+Timer systemd: /etc/systemd/system/monitor-test.timer
+
+[Unit]
+Description=Run monitor-test script every minute
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=1min
+Unit=monitor-test.service
+
+[Install]
+WantedBy=timers.target
+
+
+Активация сервиса
+
+# Перезагружаем конфигурацию systemd
+sudo systemctl daemon-reload
+
+# Включаем и запускаем таймер
+sudo systemctl enable --now monitor-test.timer
+
+# Проверить статус:
+systemctl status monitor-test.timer
+systemctl list-timers | grep monitor-test
